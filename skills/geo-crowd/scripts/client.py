@@ -17,8 +17,8 @@ import urllib.request
 from datetime import datetime
 from urllib.parse import urlsplit
 
-HOME = Path(os.environ.get('GEO_CROWD_HOME', str(Path.home() / '.geo-crowd')))
-VERSION = '20260926-client47'
+HOME = Path(os.environ.get('GEO_CROWD_HOME', str(Path.home() / '.geo-direct')))
+VERSION = '20261209-direct-4'
 
 class ServiceError(ValueError):
     def __init__(self, status, message):
@@ -70,9 +70,9 @@ def read_binding_code():
     if os.name == 'nt' and sys.stdin.isatty():
         import msvcrt
         print('请粘贴绑定码：每个字符显示为 *，按回车确认，退格可删除，Ctrl+C 可取消。')
-        print('准活一次性绑定码：', end='', flush=True)
+        print('GEO 评测任务一次性绑定码：', end='', flush=True)
         return masked_console_input(msvcrt.getwch, sys.stdout)
-    return getpass.getpass('准活一次性绑定码（当前标准输入模式不显示星号）：')
+    return getpass.getpass('GEO 评测任务一次性绑定码（当前标准输入模式不显示星号）：')
 
 def save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -91,7 +91,7 @@ def read(path):
 
 def protect(raw, decrypt=False):
     if os.name != 'nt':
-        return raw
+        raise ValueError('DPAPI 仅支持 Windows')
     from ctypes import wintypes
     class Blob(ctypes.Structure):
         _fields_ = [('size', wintypes.DWORD), ('data', ctypes.POINTER(ctypes.c_char))]
@@ -106,19 +106,157 @@ def protect(raw, decrypt=False):
     finally:
         ctypes.windll.kernel32.LocalFree(dest.data)
 
+def device_store():
+    if sys.platform == 'darwin':
+        return 'macOS Keychain'
+    if os.name == 'nt':
+        return 'Windows DPAPI'
+    raise ValueError('请在已登录的 Windows 或 macOS 本机执行，不在远程沙箱绑定。')
+
+
+def keychain(action, account, data=None):
+    """Use the logged-in user's Security.framework directly. No secrets in argv."""
+    if sys.platform != 'darwin':
+        raise ValueError('钥匙串只可在原 Mac 用户会话内访问')
+    sec = ctypes.CDLL('/System/Library/Frameworks/Security.framework/Security')
+    cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+    P, N = ctypes.c_void_p, ctypes.c_long
+    def native(lib, name, result, *args):
+        fn = getattr(lib, name)
+        fn.argtypes, fn.restype = args, result
+        return fn
+    def const(lib, name):
+        return P.in_dll(lib, name).value
+    release = native(cf, 'CFRelease', None, P)
+    owned = []
+    def own(pointer):
+        if not pointer:
+            raise OSError('无法分配钥匙串对象')
+        owned.append(pointer)
+        return pointer
+    def string(value):
+        return own(native(cf, 'CFStringCreateWithCString', P, P, ctypes.c_char_p, ctypes.c_uint32)(
+            None, value.encode('utf-8'), 0x08000100))
+    def dictionary(fields):
+        # CoreFoundation retains the keys and values until the dictionary is released.
+        keys = ctypes.addressof(ctypes.c_byte.in_dll(cf,'kCFTypeDictionaryKeyCallBacks'))
+        values = ctypes.addressof(ctypes.c_byte.in_dll(cf,'kCFTypeDictionaryValueCallBacks'))
+        d = own(native(cf,'CFDictionaryCreateMutable',P,P,N,P,P)(None,0,keys,values))
+        set_value = native(cf,'CFDictionarySetValue',None,P,P,P)
+        for k,v in fields.items():
+            set_value(d,const(sec,k),v)
+        return d
+    try:
+        fields = dict(kSecClass=const(sec,'kSecClassGenericPassword'),
+                      kSecAttrService=string('GEO Agent'), kSecAttrAccount=string(account))
+        if action in ('add','update'):
+            value = own(native(cf,'CFDataCreate',P,P,ctypes.c_char_p,N)(None,data,len(data)))
+            if action == 'add':
+                fields['kSecValueData'] = value
+                status = native(sec,'SecItemAdd',ctypes.c_int32,P,P)(dictionary(fields),None)
+            else:
+                status = native(sec,'SecItemUpdate',ctypes.c_int32,P,P)(
+                    dictionary(fields),dictionary({'kSecValueData':value}))
+        elif action == 'get':
+            fields['kSecReturnData'] = const(cf,'kCFBooleanTrue')
+            result = P()
+            status = native(sec,'SecItemCopyMatching',ctypes.c_int32,P,ctypes.POINTER(P))(
+                dictionary(fields),ctypes.byref(result))
+            if status == 0:
+                item = own(result.value)
+                if native(cf,'CFGetTypeID',ctypes.c_ulong,P)(item) != native(cf,'CFDataGetTypeID',ctypes.c_ulong)():
+                    raise OSError('钥匙串返回类型异常')
+                size = native(cf,'CFDataGetLength',N,P)(item)
+                return ctypes.string_at(native(cf,'CFDataGetBytePtr',P,P)(item),size)
+        elif action == 'delete':
+            status = native(sec,'SecItemDelete',ctypes.c_int32,P)(dictionary(fields))
+            if status == -25300:
+                return
+        else:
+            raise ValueError('未知钥匙串操作')
+        if status:
+            raise OSError(f'macOS 钥匙串操作未完成（{status}），请解锁登录钥匙串并允许当前 Python 访问 GEO Agent')
+    finally:
+        for pointer in reversed(owned):
+            release(pointer)
+
+
+def mac_account(url, ref):
+    if len(ref)!=32 or any(ch not in '0123456789abcdef' for ch in ref):
+        raise ValueError('无效的设备授权引用')
+    scope = hashlib.sha256((url.rstrip('/')+'|'+str(HOME.resolve())).encode()).hexdigest()[:24]
+    return scope+'-'+ref
+
+
+def device_token(config):
+    if device_store() == 'macOS Keychain':
+        if not config.get('keychain_ref'):
+            raise ValueError('请在这台 Mac 上重新复制指令并绑定，不能复用其他设备的配置')
+        return keychain('get',mac_account(config['url'],config['keychain_ref'])).decode()
+    if 'credential' not in config:
+        raise ValueError('请在此 Windows 设备上重新绑定')
+    return protect(base64.b64decode(config['credential']),True).decode()
+
+
+def bind_device(url, code):
+    import secrets
+    path = HOME/'config.json'
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    previous = read(path) if path.exists() else {}
+    mac = device_store() == 'macOS Keychain'
+    if mac:
+        ref = secrets.token_hex(16)
+        account = mac_account(url,ref)
+        probe = secrets.token_bytes(24)
+        keychain('add',account,probe)
+    try:
+        # Check access before exchanging the single-use code.
+        if mac and keychain('get',account) != probe:
+            raise OSError('钥匙串读写检测失败，未兑换绑定码')
+        result = request('bind',{'code':code},anonymous=True,base_url=url)
+        token = result['token'].encode()
+        config = {'url':url,'expires':result['expires']}
+        if mac:
+            keychain('update',account,token)
+            config['keychain_ref'] = ref
+        else:
+            config['credential'] = base64.b64encode(protect(token)).decode()
+        save(path,config)
+    except BaseException:
+        if mac:
+            keychain('delete',account)
+        raise
+    if mac and previous.get('keychain_ref'):
+        try:
+            keychain('delete',mac_account(previous['url'],previous['keychain_ref']))
+        except (OSError,ValueError,KeyError):
+            print('旧授权记录未能清理，请在钥匙串访问中核对 GEO Agent 条目。',file=sys.stderr)
+    return {'bound':True,'expires':result['expires']}
+
+
+def tls_handlers():
+    if sys.platform != 'darwin':
+        return []
+    import ssl
+    ctx = ssl.create_default_context()
+    if Path('/etc/ssl/cert.pem').is_file():
+        ctx.load_verify_locations(cafile='/etc/ssl/cert.pem')
+    return [urllib.request.HTTPSHandler(context=ctx)]
+
+
 def request(action, body=None, anonymous=False, base_url=None):
     if not anonymous and not (HOME / 'config.json').exists():
-        raise ValueError('尚未绑定：请先在准活生成一次性绑定码，在本机运行 bind，再运行 projects。')
-    config = {'url': base_url} if anonymous and base_url else read(HOME / 'config.json')
+        raise ValueError('尚未绑定：请先在GEO 评测任务生成一次性绑定码，在本机运行 bind，再运行 projects。')
+    config = {'url': base_url or ''} if anonymous else read(HOME / 'config.json')
     base = config['url']
     url = urlsplit(base)
-    if url.scheme != 'https' or url.username or url.password or url.query or url.fragment:
+    if not url.hostname or url.scheme != 'https' or url.username or url.password or url.query or url.fragment:
         raise ValueError('客户端仅支持 HTTPS 服务')
     headers = {'Content-Type': 'application/json'}
     token = ''
     if not anonymous:
-        if config.get('expires', float('inf')) <= time.time():raise ValueError('设备授权已过期，请在准活生成新绑定码并重新绑定。')
-        token = protect(base64.b64decode(config['credential']), True).decode()
+        if config.get('expires', float('inf')) <= time.time():raise ValueError('设备授权已过期，请在GEO 评测任务生成新绑定码并重新绑定。')
+        token = device_token(config)
         headers['Authorization'] = 'Bearer ' + token
     req = urllib.request.Request(base.rstrip('/') + '/api/geo/' + action,
         data=None if body is None else json.dumps(body, ensure_ascii=False).encode(), headers=headers)
@@ -126,7 +264,7 @@ def request(action, body=None, anonymous=False, base_url=None):
         def redirect_request(self, *args, **kwargs):
             return None
     try:
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as response:
+        with urllib.request.build_opener(NoRedirect,*tls_handlers()).open(req, timeout=30) as response:
             return json.load(response)
     except urllib.error.HTTPError as exc:
         raise ServiceError(exc.code,error_message(exc,(token,str((body or {}).get('code',''))))) from None
@@ -161,8 +299,8 @@ def validate_sample(sample):
     except (KeyError,AttributeError,TypeError,ValueError):raise ValueError('conditions.collected_at 必须是带时区时间，例如 2026-09-25T14:00:00+08:00') from None
     evidence=sample.get('evidence')
     if not isinstance(evidence,dict) or not isinstance(evidence.get('page_text'),str) or not evidence['page_text'].strip():raise ValueError('evidence.page_text 必须包含当前任务页面原文')
-    screenshots=evidence.get('screenshots')
-    if not isinstance(screenshots,list) or not 1<=len(screenshots)<=20:raise ValueError('缺少截图：需要 1–20 张当前任务页面截图；请填写 screenshot_paths')
+    screenshots=evidence.get('screenshots',[])
+    if not isinstance(screenshots,list) or len(screenshots)>20:raise ValueError('截图可省略，最多 20 张')
     for i,shot in enumerate(screenshots):
         try:
             raw=base64.b64decode(shot['base64'],validate=True)
@@ -177,7 +315,7 @@ def prepare_sample(file):
     if not isinstance(sample,dict):raise ValueError('样本必须为 JSON 对象')
     if 'screenshot_paths' in sample:
         paths=sample.pop('screenshot_paths')
-        if not isinstance(paths,list) or not 1<=len(paths)<=20:raise ValueError('screenshot_paths 必填 1–20 个 PNG/JPEG 文件路径，不能是空数组')
+        if not isinstance(paths,list) or len(paths)>20:raise ValueError('screenshot_paths 可省略，最多提供 20 个 PNG/JPEG 文件路径')
         shots=[];total=0
         for name in paths:
             if not isinstance(name,str) or not name:raise ValueError('screenshot_paths 中的每项必须为文件路径字符串')
@@ -214,7 +352,7 @@ def upload(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['doctor', 'bind', 'projects', 'claim', 'start', 'start-heartbeat', '_heartbeat', 'validate', 'submit', 'retry', 'status', 'release', 'revoke'])
-    parser.add_argument('--url', default='https://zhun.ai')
+    parser.add_argument('--url', default='')
     parser.add_argument('--project')
     parser.add_argument('--file')
     parser.add_argument('--lease')
@@ -225,24 +363,26 @@ def main():
     if args.command == 'doctor':
         accessible = False
         try:
-            with urllib.request.urlopen('https://zhun.ai/api/session', timeout=10) as response:
+            with urllib.request.build_opener(*tls_handlers()).open(args.url.rstrip('/')+'/api/health', timeout=10) as response:
                 accessible = response.status == 200
-        except OSError:
+        except (OSError,ValueError):
             pass
         return {'client_version':VERSION,'system': platform.system(), 'computer': platform.node(), 'python': platform.python_version(),
                 'credential_directory': str(HOME), 'service_accessible': accessible,
-                'windows_binding_supported': os.name == 'nt',
+                'windows_binding_supported': os.name == 'nt' and sys.platform!='darwin',
+                'macos_binding_supported': sys.platform == 'darwin',
+                'credential_store':device_store() if sys.platform=='darwin' or os.name=='nt' else None,
+                'binding_supported':sys.platform=='darwin' or os.name=='nt',
                 'host_verification': '请核对这是参与者自己的电脑；这些信息不能单独证明有本机浏览器操作权限。'}
     if args.command == 'bind':
-        if os.name != 'nt':
-            raise ValueError('当前分发版只支持在参与者本人的 Windows 电脑绑定。请勿在远程沙箱兑换绑定码。')
+        device_store()
+        if not args.url:
+            raise ValueError('请使用任务指令中的 --url 指定 GEO HTTPS 地址')
         code = sys.stdin.readline(257).strip() if args.code_stdin else read_binding_code()
         if not code or len(code)>256:
             raise ValueError('需要有效的一次性绑定信息，请重新复制任务指令')
-        print('正在连接准活并验证绑定码…', flush=True)
-        result = request('bind', {'code': code}, anonymous=True, base_url=args.url)
-        save(HOME / 'config.json', {'url': args.url, 'credential': base64.b64encode(protect(result['token'].encode())).decode(), 'expires': result['expires']})
-        return {'bound': True, 'expires': result['expires']}
+        if not args.code_stdin: print('正在验证绑定码…', flush=True)
+        return bind_device(args.url,code)
     if args.command == 'projects':
         return request('projects')
     if args.command == 'start':
@@ -278,6 +418,9 @@ def main():
                 'pending_uploads': len(list((HOME / 'outbox').glob('*.json'))), 'samples': request('samples')}
     if args.command == 'revoke':
         result = request('revoke', {})
+        config = read(HOME/'config.json')
+        if sys.platform == 'darwin':
+            keychain('delete',mac_account(config['url'],config['keychain_ref']))
         (HOME / 'config.json').unlink()
         return result
     lease = read(HOME / 'lease.json')
@@ -289,6 +432,7 @@ def main():
             return {'heartbeat':'already_running','pid':previous.get('pid'),'state_file':str(HOME/'heartbeat.json')}
         proc=subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_heartbeat', '--lease', lease['id']],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=sys.platform=='darwin',
                          creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         return {'heartbeat': 'starting', 'launcher_pid':proc.pid,'lease': lease['id'], 'max_seconds': 172800,'state_file':str(HOME/'heartbeat.json'),'note':'以状态文件中的工作进程 PID 和最后成功时间为准；解释器包装层可能多一个进程'}
     if args.command == '_heartbeat':
@@ -310,7 +454,7 @@ def heartbeat_loop(lease_id):
             else:
                 import fcntl
                 fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except OSError:return {'heartbeat':'already_running'}
+        except (OSError,ValueError):return {'heartbeat':'already_running'}
         state={'pid':os.getpid(),'lease':lease_id,'last_success':None,'last_error':None,'expires':0}
         failures=0
         for _ in range(2880):

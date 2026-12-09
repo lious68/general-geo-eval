@@ -10,9 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGER_PATH = ROOT / 'scripts' / 'package_crowd_skill.py'
 SKILL_SOURCE = ROOT / 'skills' / 'geo-crowd'
-# 准活仓库里的实际下载包；同机开发时为 C:/Users/las/Codex/youhuo/public/geo/geo-crowd.zip
-PUBLISHED_DOWNLOAD = ROOT.parent / 'youhuo' / 'public' / 'geo' / 'geo-crowd.zip'
-
+PUBLISHED_DOWNLOAD = ROOT / 'frontend' / 'dist' / 'geo-agent.zip'
 
 def load_packager():
     spec = importlib.util.spec_from_file_location('package_crowd_skill', PACKAGER_PATH)
@@ -141,12 +139,16 @@ def test_verify_rejects_suspicious_file(packager, tmp_path):
 
 def test_published_download_package_is_complete(packager):
     if not PUBLISHED_DOWNLOAD.is_file():
-        pytest.skip('本机没有准活下载包，跳过线上产物检查')
-    report = packager.verify_archive(PUBLISHED_DOWNLOAD)
-    assert len(report['files']) == len(packager.REQUIRED_FILES)
-    assert report['pacing']['questions_per_rest'] == 7
-    assert report['pacing']['rest_seconds'] == 300
-    assert report['pacing']['max_questions'] is None
+        pytest.skip('请先构建前端并运行 scripts/pack_direct.py')
+    required = set(packager.REQUIRED_FILES) - {'bind_windows.cmd'}
+    with zipfile.ZipFile(PUBLISHED_DOWNLOAD) as z:
+        assert set(z.namelist()) == {'geo-agent/'+name for name in required}
+        for name in required:
+            assert z.read('geo-agent/'+name) == (SKILL_SOURCE/name).read_bytes()
+        pacing = json.loads(z.read('geo-agent/references/pacing.json'))
+        assert pacing == {'questions_per_rest':7,'rest_seconds':300,'max_questions':None}
+        sample = json.loads(z.read('geo-agent/references/sample.json'))
+        assert 'screenshot_paths' not in sample and 'screenshots' not in sample['evidence']
 
 
 def test_pacing_rule_matches_documented_skill(packager):

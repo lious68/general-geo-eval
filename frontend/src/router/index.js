@@ -2,7 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { getToken, removeToken, setRole, setUsername } from '../composables/useWebSocket'
 
 const routes = [
-  { path: '/crowd', name: 'Crowd', component: () => import('../views/Crowd.vue') },
+  { path: '/crowd', redirect: to => ({path:'/tasks',query:{...to.query,tab:'collect'}}) },
   { path: '/', name: 'Home', component: () => import('../views/Home.vue') },
   { path: '/login', name: 'Login', component: () => import('../views/Login.vue'), meta: { public: true } },
   { path: '/dashboard', name: 'Dashboard', component: () => import('../views/Dashboard.vue') },
@@ -31,7 +31,7 @@ router.beforeEach(async (to, from, next) => {
   // 无 token → 直接跳登录页
   const token = getToken()
   if (!token) {
-    return next('/login')
+    return next(['TaskList','TaskDetail'].includes(to.name) ? {path:'/login',query:{next:to.fullPath}} : '/login')
   }
 
   // 验证 token 有效性
@@ -42,7 +42,7 @@ router.beforeEach(async (to, from, next) => {
     const data = await res.json()
     if (!data.data?.authenticated) {
       removeToken()
-      return next('/login')
+      return next(['TaskList','TaskDetail'].includes(to.name) ? {path:'/login',query:{next:to.fullPath}} : '/login')
     }
     // 同步 role/username（服务端可能更新了角色）
     if (data.data?.role) setRole(data.data.role)

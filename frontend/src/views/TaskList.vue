@@ -3,7 +3,7 @@
 
     <el-card>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-        <span style="font-weight:600">任务列表（点行首 ▸ 展开看批次 / 子任务）</span>
+        <span style="font-weight:600">大任务列表</span>
         <div>
           <el-button v-if="isAdmin()" type="warning" plain :loading="recalculating" @click="onRecalcAll">
             <el-icon><Refresh /></el-icon> 重算全部评分
@@ -14,7 +14,7 @@
         </div>
       </div>
       <el-alert type="info" :closable="false" style="margin-bottom:12px">
-        先创建评测大任务并固定题目，再到众包采集选择平台、发布任务。验收通过的样本自动计入覆盖率与评分；历史批次仍可查看。
+        在大任务中确定题目，再按平台创建子任务。样本验收通过后自动计入覆盖率与评分。
       </el-alert>
 
       <el-table :data="tasks" v-loading="loading" stripe row-key="id" @expand-change="onExpand">
@@ -141,7 +141,7 @@
               </el-table>
 
               <div v-if="!expandLoading[row.id] && !(batchesOf(row.id) || []).length" class="empty-tip">
-                暂无采集结果，请通过众包采集创建子项目
+                暂无采集结果，请先创建子任务
               </div>
             </div>
           </template>
@@ -177,7 +177,7 @@
         </el-table-column>
         <el-table-column label="操作" width="320">
           <template #default="{ row }">
-            <el-button size="small" @click="$router.push(`/tasks/${row.id}`)">详情</el-button><el-button v-if="isAdmin()" size="small" type="warning" @click="$router.push({path:'/crowd',query:{task_id:row.id}})">众包采集</el-button>
+            <el-button size="small" @click="$router.push(`/tasks/${row.id}`)">详情</el-button><el-button v-if="isAdmin()" size="small" type="warning" @click="$router.push({path:'/tasks',query:{tab:'collect',task_id:row.id}})">子任务</el-button>
             <el-button v-if="row.coverage_rate > 0" size="small" type="primary" @click="viewResult(row)">
               <el-icon><DataAnalysis /></el-icon> 查看结果
             </el-button>
@@ -197,7 +197,7 @@
       </el-form>
       <el-alert type="info" :closable="false" style="margin-top:4px">
         任务 = <b>GEO 计算的总集/范围</b>（默认全部题）。这一步<b>只建任务</b>，
-        建好后点击“众包采集”，选择平台与题目并发布。
+        建好后点击“子任务”，选择平台与题目并复制指令。
       </el-alert>
       <template #footer>
         <el-button @click="wizard=false">取消</el-button>
@@ -493,7 +493,7 @@ async function createTaskStep() {
     const res = await createTask({ name: form.value.name })
     if (!res?.success) return ElMessage.error(res?.detail || '建任务失败')
     const task = res.data
-    ElMessage.success(`任务已创建（总题集 ${task.question_ids.length} 题）。点击“众包采集”创建采集子项目`)
+    ElMessage.success(`任务已创建（总题集 ${task.question_ids.length} 题）。点击“子任务”配置采集平台`)
     wizard.value = false
     await load()
   } catch (e) {
@@ -531,7 +531,7 @@ async function onRecalcAll() {
 
 onMounted(async () => {
   await load()
-  // 从 众包评测「＋ 新建采集项目」跳来：直接打开执行评测的新建任务
+  // 从 子任务「＋ 新建采集项目」跳来：直接打开执行评测的新建任务
   if (route.query.create) { router.replace({ query: { ...route.query, create: undefined } }); openWizard() }
   unsubBrand = onBrandChanged(() => load())
 })

@@ -24,7 +24,10 @@ def invoke(fn, *args):
 
 @router.get('/admin/projects')
 def projects(user=Depends(admin)):
-    return store().projects()
+    s = store()
+    with s.connect() as c:
+        running = {r[0] for r in c.execute("SELECT DISTINCT project FROM leases WHERE released=0 AND expires>unixepoch()")}
+    return [dict(p,collecting=p['id'] in running) for p in s.projects()]
 
 @router.post('/admin/projects')
 async def create(body: dict, user=Depends(admin)):
@@ -59,7 +62,7 @@ def project_history(project: str, user=Depends(admin)):
 
 @router.get('/admin/samples')
 def samples(user=Depends(admin)):
-    return [{k:v for k,v in s.items() if k!='body'} for s in store().samples()]
+    return store().samples(summary=True)
 
 @router.get('/admin/samples/{sample_id}')
 def sample_detail(sample_id: str,user=Depends(admin)):
@@ -80,8 +83,12 @@ async def batch_review(body: dict, user=Depends(admin)):
         not isinstance(sample, str) or not 1 <= len(sample) <= 128 for sample in ids
     ):
         raise HTTPException(400, '请选择 1–100 条样本')
-    if decision not in ('accepted', 'force_accepted'):
-        raise HTTPException(400, '请选择通过或强制通过')
+    if decision not in ('accepted', 'force_accepted', 'rejected'):
+        raise HTTPException(400, '请选择通过、强制通过或拒绝')
+    if decision == 'rejected' and (
+        body.get('confirmed') is not True or not isinstance(reason, str) or not reason.strip()
+    ):
+        raise HTTPException(400, '请填写拒收原因并确认批量拒绝')
     if decision == 'force_accepted' and (
         body.get('confirmed') is not True or not isinstance(reason, str) or not reason.strip()
     ):
@@ -110,7 +117,8 @@ async def batch_review(body: dict, user=Depends(admin)):
         except (ValueError, TypeError, KeyError) as exc:
             results.append({'id': sample, 'error': str(exc)})
         else:
-            changed.add(project)
+            if result['status'] == 'accepted':
+                changed.add(project)
             results.append({'id': sample, **result})
     from services import crowd_evaluation
     sync_errors = []
@@ -127,7 +135,7 @@ async def review(sample: str, body: dict, user=Depends(admin)):
     result=invoke(store().review,sample,body.get('decision'),body.get('reason',''),user.get('username','admin'),body.get('confirmed',False))
     if result['status']=='accepted':
         from services import crowd_evaluation
-        p=next(s['project'] for s in store().samples() if s['id']==sample)
+        p=store().samples(sample_id=sample,summary=True)[0]['project']
         try:result['evaluation']=await crowd_evaluation.sync(store(),p)
         except Exception:result['sync_error']='验收已保存，但评分同步失败，请点击项目的同步评分重试'
     return result

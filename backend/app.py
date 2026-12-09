@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "core"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 
 from database import init_db, verify_session
-from routers import evaluations, results, questions, settings, auth, tasks, brands, crowd
+from routers import direct_agent, evaluations, results, questions, settings, auth, tasks, brands, crowd
 
 
 # Default deny for business APIs; gateway verifies its own service credential.
@@ -41,7 +41,7 @@ app = FastAPI(
 # CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://117.50.195.148", "https://zhun.ai"],
+    allow_origins=[],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -58,7 +58,7 @@ async def auth_middleware(request: Request, call_next):
     if not path.startswith("/api/"):
         return await call_next(request)
 
-    if path in PUBLIC_PATHS or path.startswith("/api/crowd/gateway/"):
+    if path in PUBLIC_PATHS or path.startswith("/api/geo/"):
         return await call_next(request)
 
     # 验证 token
@@ -89,6 +89,7 @@ app.include_router(settings.router)
 app.include_router(tasks.router)
 app.include_router(brands.router)
 app.include_router(crowd.router)
+app.include_router(direct_agent.router)
 
 # 静态文件（Vue 构建产物）— 必须最后挂载
 frontend_dist = os.path.join(os.path.dirname(__file__), "..", "frontend", "dist")

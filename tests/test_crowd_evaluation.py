@@ -20,6 +20,7 @@ def test_crowd_scores_and_coverage(tmp_path,monkeypatch):
         assert detail['summary']['total_cells']==2 and detail['summary']['done_cells']==0
         lease=store.claim('zhun:1',p['id']);store.start('zhun:1',lease['assignments'][0]['id'])
         body=sample(lease);body.update(platform='kimi',answer='UCloud 提供云服务器。');body['evidence']['page_text']=body['prompt']+body['answer']
+        body['evidence'].pop('screenshots')
         sid=store.submit('zhun:1',body)['id']
         assert (await bridge.sync(store,p['id']))['completed']==0
         store.review(sid,'accepted','ok','admin')

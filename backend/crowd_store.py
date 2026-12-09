@@ -35,6 +35,7 @@ class CrowdStore:
             CREATE TABLE IF NOT EXISTS task_links(project TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS link_codes(code TEXT PRIMARY KEY, project TEXT NOT NULL, expires INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS sample_versions(sample TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(sample,version));
+            CREATE TABLE IF NOT EXISTS sample_summaries(digest TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sample_lineage(sample TEXT PRIMARY KEY, body TEXT NOT NULL, created INTEGER NOT NULL);
             ''')
 
@@ -270,7 +271,7 @@ class CrowdStore:
             selected = []
             for q in range(len(p['questions'])):
                 # Submitted samples prevent duplicate replicas; abandoned, unsubmitted attempts may retry.
-                if c.execute('''SELECT 1 FROM assignments a JOIN leases l ON l.id=a.lease LEFT JOIN samples s ON s.assignment=a.id WHERE a.project=? AND a.question=? AND a.worker=? AND (s.id IS NOT NULL OR (l.released=0 AND l.expires>?))''', (project, q, worker, now)).fetchone():
+                if c.execute('''SELECT 1 FROM assignments a JOIN leases l ON l.id=a.lease LEFT JOIN samples s ON s.assignment=a.id WHERE a.project=? AND a.question=? AND a.worker=? AND ((s.id IS NOT NULL AND NOT (a.worker LIKE 'agent:%' AND s.status='rejected')) OR (l.released=0 AND l.expires>?))''', (project, q, worker, now)).fetchone():
                     continue
                 for replica in range(p['replicas']):
                     occupied = c.execute('''SELECT 1 FROM assignments a JOIN leases l ON l.id=a.lease LEFT JOIN samples s ON s.assignment=a.id
@@ -366,11 +367,11 @@ class CrowdStore:
                     raise ValueError('缺少时区')
             except (ValueError, TypeError, KeyError, AttributeError):
                 raise ValueError('采集时间必须是带时区的 ISO 8601 时间') from None
-            if not isinstance(body['evidence']['page_text'], str):
+            if not isinstance(body['evidence']['page_text'], str) or not body['evidence']['page_text'].strip():
                 raise ValueError('页面原文必须是文本')
             screenshots = body['evidence'].get('screenshots', [])
-            if not isinstance(screenshots, list) or not 1 <= len(screenshots) <= 20:
-                raise ValueError('需要 1–20 张当前任务页面截图')
+            if not isinstance(screenshots, list) or len(screenshots) > 20:
+                raise ValueError('截图可省略，最多 20 张')
             for screenshot in screenshots:
                 try:
                     raw = base64.b64decode(screenshot['base64'], validate=True)
@@ -379,6 +380,7 @@ class CrowdStore:
                     raise ValueError('截图编码无效') from None
                 if not ((mime == 'image/png' and raw.startswith(b'\x89PNG\r\n\x1a\n')) or (mime == 'image/jpeg' and raw.startswith(b'\xff\xd8\xff'))):
                     raise ValueError('截图只允许 PNG 或 JPEG')
+            self.cache_summary(c,digest,body)
             status = 'late' if a['expires'] <= time.time() or a['released'] else 'pending'
             if old:
                 version=c.execute('SELECT COALESCE(MAX(version),0)+1 FROM sample_versions WHERE sample=?',(old['id'],)).fetchone()[0]
@@ -407,9 +409,20 @@ class CrowdStore:
             for r in rows:self._stamp(c,r['id'],project,r['question'])
             return len(rows)
 
-    def samples(self, worker=None, sample_id=None, *, project_id=None, status=None):
+    @staticmethod
+    def cache_summary(c, digest, body):
+        compact = {k: body.get(k) for k in ('prompt','conditions','answer_complete','citations_state')}
+        compact['citations'] = [{'url':item.get('url')} for item in body.get('citations', [])]
+        compact['evidence'] = {'completeness_notes':body.get('evidence',{}).get('completeness_notes',[])}
+        c.execute('INSERT OR IGNORE INTO sample_summaries VALUES(?,?)',
+                  (digest,json.dumps(compact,ensure_ascii=False)))
+
+    def samples(self, worker=None, sample_id=None, *, project_id=None, status=None, summary=False):
         with self.connect() as c:
             sql = 'SELECT s.*,a.worker,a.project,a.question,p.body AS project_body,i.name AS worker_name,sl.body AS lineage_body FROM samples s JOIN assignments a ON a.id=s.assignment JOIN projects p ON p.id=a.project LEFT JOIN identities i ON i.worker=a.worker LEFT JOIN sample_lineage sl ON sl.sample=s.id'
+            if summary:
+                sql = sql.replace('s.*', 's.id,s.assignment,s.digest,s.status,s.created,COALESCE(m.body,s.body) AS body')
+                sql += ' LEFT JOIN sample_summaries m ON m.digest=s.digest'
             filters=[];params=[]
             if worker:filters.append('a.worker=?');params.append(worker)
             if sample_id:filters.append('s.id=?');params.append(sample_id)
@@ -430,11 +443,12 @@ class CrowdStore:
                 review=c.execute('SELECT decision,reason,reviewer,created FROM reviews WHERE sample=? ORDER BY rowid DESC LIMIT 1',(r['id'],)).fetchone()
                 r['review']=dict(review) if review else None
                 r['forced_acceptance']=bool(review and review['decision']=='force_accepted')
+                if summary: del r['body']
                 result.append(r)
             return result
 
     def workflow_feed(self):
-        samples=[{k:v for k,v in s.items() if k!='body'} for s in self.samples()]
+        samples=self.samples(summary=True)
         with self.connect() as c:assignments=[dict(r) for r in c.execute('SELECT a.id,a.project,a.worker,a.question FROM assignments a JOIN leases l ON l.id=a.lease LEFT JOIN samples s ON s.assignment=a.id WHERE s.id IS NOT NULL OR (l.released=0 AND l.expires>?)',(int(time.time()),))]
         return {'projects':self.projects(),'samples':samples,'assignments':assignments}
 

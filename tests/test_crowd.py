@@ -110,8 +110,14 @@ def test_force_acceptance_requires_confirmation_and_preserves_evidence(store):
 
 def test_missing_evidence_rejected(store):
     p=project(store);lease=store.claim('zhun:1',p['id']);store.start('zhun:1',lease['assignments'][0]['id']);body=sample(lease)
-    body['evidence']['screenshots']=[]
+    body['evidence'].pop('screenshots')
+    body['evidence']['page_text']='  '
     with pytest.raises(ValueError):store.submit('zhun:1',body)
+    body['evidence']['page_text']='q1 原始回答'
+    body['evidence']['screenshots']=[{}]
+    with pytest.raises(ValueError):store.submit('zhun:1',body)
+    body['evidence']['screenshots']=[]
+    assert store.submit('zhun:1',body)['status']=='pending'
 
 def test_pacing_and_condition_mismatch(store):
     p=project(store,conditions={'web_search':'on'})
@@ -165,6 +171,39 @@ def test_batch_force_review_requires_confirmation_and_reports_each_sample(store,
     saved = store.samples(sample_id=sample_id)[0]
     assert saved['review']['reviewer'] == 'auditor'
     assert saved['body']['citations_state'] == 'incomplete'
+
+
+def test_batch_reject_only_pending_and_preserve_reason(store, monkeypatch):
+    monkeypatch.setattr(crowd, 'store', lambda: store)
+    ids = []
+    for i in range(4):
+        worker = f'agent:{i}'
+        lease = store.claim(worker, project(store)['id'])
+        store.start(worker, lease['assignments'][0]['id'])
+        if i == 3:
+            with store.connect() as c:
+                c.execute('UPDATE leases SET expires=0 WHERE id=?', (lease['id'],))
+        data = sample(lease)
+        data['answer_complete'] = i != 0
+        ids.append(store.submit(worker, data)['id'])
+    store.review(ids[2], 'accepted', 'ok', 'admin')
+    app = FastAPI()
+    app.include_router(crowd.router)
+    app.dependency_overrides[crowd.get_current_user] = lambda: {'role': 'admin', 'username': 'auditor'}
+    client = TestClient(app)
+    url = '/api/crowd/admin/samples/batch-review'
+    body = dict(sample_ids=ids + [ids[0]], decision='rejected', reason=' 内容错误 ')
+    assert client.post(url, json=body).status_code == 400
+    assert client.post(url, json=dict(body, confirmed=True, reason=' ')).status_code == 400
+    result = client.post(url, json=dict(body, confirmed=True)).json()
+    assert len(result['results']) == 4
+    assert all(r.get('status') == 'rejected' for r in result['results'][:2])
+    assert all('error' in r for r in result['results'][2:])
+    rows = [store.samples(sample_id=sid)[0] for sid in ids]
+    assert [r['status'] for r in rows] == ['rejected', 'rejected', 'accepted', 'late']
+    for row in rows[:2]:
+        assert row['review']['reason'] == '内容错误'
+        assert row['review']['reviewer'] == 'auditor'
 
 
 def test_lease_lasts_a_day_without_heartbeat(store, monkeypatch):

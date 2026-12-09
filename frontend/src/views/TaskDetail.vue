@@ -13,7 +13,7 @@
           <div style="font-size:12px;color:#999;margin-bottom:4px">覆盖率</div>
           <el-progress :percentage="Math.round(detail.summary.coverage_rate*100)" />
         </div>
-        <el-button v-if="isAdmin()" type="warning" @click="$router.push({path:'/crowd',query:{task_id:route.params.taskId}})">创建 / 管理众包采集</el-button>
+        <el-button v-if="isAdmin()" type="warning" @click="$router.push({path:'/tasks',query:{tab:'collect',task_id:route.params.taskId}})">管理子任务</el-button>
         <el-button v-if="isAdmin()" type="success" @click="importDialog=true">
           <el-icon><Upload /></el-icon> 导入结果
         </el-button>

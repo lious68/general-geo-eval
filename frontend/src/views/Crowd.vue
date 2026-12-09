@@ -1,43 +1,59 @@
 <template>
   <div class="crowd">
-    <header class="crowd-hero"><div><div class="eyebrow">GEO / 众包评测</div></div><div class="hero-actions"><a href="https://zhun.ai/geo/publisher.html" target="_blank" rel="noopener">准活发布工作台 ↗</a><el-button type="primary" @click="$router.push('/evaluation?create=1')">＋ 新建评测大任务</el-button></div></header>
+    <div class="task-scope" v-if="activeTab!=='create'">
+      <strong>大任务</strong>
+      <el-select :model-value="scopeId" filterable placeholder="选择大任务" style="width:280px" @change="changeTask">
+        <el-option v-if="activeTab==='review'" label="全部大任务" value=""/>
+        <el-option v-for="t in evaluationTasks" :key="t.id" :label="t.name" :value="String(t.id)"/>
+        <el-option v-if="projects.some(p=>!p.evaluation)" label="未关联的历史子任务" value="unlinked"/>
+      </el-select>
+      <template v-if="activeTab==='projects'">
+        <el-button v-if="currentTask" link type="primary" @click="$router.push('/tasks/'+scopeId)">覆盖率 {{currentTask.done_cells}} / {{currentTask.total_cells}} ↗</el-button>
+        <span class="push"></span>
+        <el-button :loading="busy" @click="refreshGroups">刷新</el-button>
+        <el-button type="primary" :disabled="!currentTask||busy" @click="createChild(currentTask)">＋ 新建子任务</el-button>
+      </template>
+      <template v-else>
+        <el-select v-model="focusedProject" clearable filterable placeholder="全部子任务" style="width:260px">
+          <el-option v-for="p in taskProjects" :key="p.id" :label="childName(p)" :value="p.id"/>
+        </el-select>
+        <span>共 {{reviewScope.length}} 份 · 待验收 {{reviewScope.filter(s=>s.status==='pending').length}} 份</span>
+      </template>
+    </div>
+    <el-dialog v-model="fallback" title="复制任务指令" width="560px" @closed="instruction=''"><p>浏览器未允许自动复制。选中下方指令复制，仅发送给执行本任务的 Agent。</p><el-input v-model="instruction" type="textarea" readonly :rows="7" @focus="$event.target.select()"/></el-dialog>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <nav class="work-tabs" aria-label="众包评测功能导航">
-      <button aria-label="项目管理" :aria-pressed="activeTab==='projects'" :class="{active:activeTab==='projects'}" @click="activeTab='projects'"><b class="nav-icon" aria-hidden="true">▦</b><div class="nav-copy"><strong>项目管理</strong><small>查看项目 · 跟进采集进度</small></div><em>{{ activeTab==='projects'?'当前页面':'进入 →' }}</em></button>
-      <button aria-label="样本验收" :aria-pressed="activeTab==='review'" :class="{active:activeTab==='review'}" @click="activeTab='review'"><b class="nav-icon" aria-hidden="true">✓</b><div class="nav-copy"><strong>样本验收 <span class="review-count">{{ samples.filter(s=>s.status==='pending').length }} 待验收</span></strong><small>核对证据 · 批量通过样本</small></div><em>{{ activeTab==='review'?'当前页面':'进入 →' }}</em></button>
-      <button aria-label="配置新项目" :aria-pressed="activeTab==='create'" :class="{active:activeTab==='create'}" @click="activeTab='create'"><b class="nav-icon" aria-hidden="true">＋</b><div class="nav-copy"><strong>配置新项目</strong><small>选择题目与平台 · 创建采集项目</small></div><em>{{ activeTab==='create'?'当前页面':'进入 →' }}</em></button>
-    </nav>
-    <div class="overview"><div><span>采集项目</span><strong>{{ projects.length }}</strong><small>{{ projects.filter(p=>p.active).length }} 个开放分配<template v-if="scopeLabel"> · 当前筛选 {{ scopedProjects.length }}</template></small></div><div class="overview-link" role="button" tabindex="0" title="查看全部待验收样本" @click="showAllPending" @keydown.enter="showAllPending"><span>待验收 →</span><strong>{{ samples.filter(s=>s.status==='pending').length }}</strong><small>等待核对原始证据<template v-if="scopeLabel"> · 当前筛选 {{ reviewScope.filter(s=>s.status==='pending').length }}</template></small></div><div><span>已通过样本</span><strong>{{ samples.filter(s=>s.status==='accepted').length }}</strong><small>关联后计入评测评分<template v-if="scopeLabel"> · 当前筛选 {{ reviewScope.filter(s=>s.status==='accepted').length }}</template></small></div><div><span>需跟进</span><strong>{{ samples.filter(s=>['late','revision'].includes(s.status)).length }}</strong><small>迟交核对 / 退回补充<template v-if="scopeLabel"> · 当前筛选 {{ reviewScope.filter(s=>['late','revision'].includes(s.status)).length }}</template></small></div></div>
 
-    <el-card v-show="activeTab==='create'" class="form-panel" shadow="never"><div class="panel-heading"><div><h2>配置采集项目</h2><p>选择大任务与平台，题目会自动带入。保存后再到准活确认报酬并发布。</p></div><span class="step-label">01 配题 → 02 发布 → 03 验收</span></div><el-form label-position="top" class="project-form">
-      <el-form-item label="所属评测任务" class="key-field"><el-select v-model="taskId" filterable placeholder="选择执行评测中的大任务" @change="loadTaskQuestions"><el-option v-for="t in evaluationTasks" :key="t.id" :label="t.name" :value="t.id"/></el-select><span class="help">选定后导入大任务题目；验收通过后自动计入该任务覆盖率和评分。</span></el-form-item>
-      <el-form-item label="项目名称" class="key-field"><el-input v-model="form.title" /></el-form-item>
-      <el-form-item label="采集平台"><el-checkbox-group v-model="selectedPlatforms"><el-checkbox v-for="p in platformOptions" :key="p.name" :label="p.name">{{ p.name }}</el-checkbox></el-checkbox-group><p class="help">支持多选，平台入口已配置。每个平台单独生成一个项目，共用下方题目，分别发布到准活。</p></el-form-item>
+    <el-card v-if="activeTab==='create'" class="form-panel" shadow="never"><div class="panel-heading"><h2>新建子任务</h2><el-button :disabled="busy" @click="activeTab='projects'">返回子任务</el-button></div><el-form label-position="top" class="project-form">
+      <el-form-item label="所属大任务"><strong>{{currentTask?.name}}</strong></el-form-item>
+      <el-form-item label="子任务名称" class="key-field"><el-input v-model="form.title" /></el-form-item>
+      <el-form-item label="采集平台"><el-checkbox-group v-model="selectedPlatforms"><el-checkbox v-for="p in platformOptions" :key="p.name" :label="p.name">{{ p.name }}</el-checkbox></el-checkbox-group><p class="help">支持多选，平台入口已配置。每个平台生成一个子任务，共用下方题目，分别复制执行指令。</p></el-form-item>
       <el-form-item label="选择题目"><div class="question-picker"><div class="question-toolbar"><el-input v-model="questionSearch" clearable placeholder="搜索题号或问题"/><el-button @click="selectVisibleQuestions">全选当前结果</el-button><el-button @click="selectedQuestionIds=[]">清空</el-button><el-button :disabled="!taskId||busy" @click="refreshQuestionProgress">刷新进度</el-button></div><p class="help">已选 {{ selectedQuestionIds.length }} / {{ taskQuestions.length }} 题。已完成表示已进入大任务评分；待验收、待补充与迟交尚不计入覆盖率。</p><div class="coverage-summary"><div>总格数<strong>{{ coverageTotal }}</strong></div><div>已完成<strong>{{ coverageDone }}</strong></div><div>缺失<strong>{{ coverageTotal-coverageDone }}</strong></div><div class="coverage-rate">覆盖率<el-progress :percentage="coverageTotal?Math.round(coverageDone/coverageTotal*100):0"/></div></div><p class="help">✓ 已完成并计入评分 · 待验收 / 待同步尚未计入 · · 未完成；悬停格子查看题目及状态。</p><div class="coverage-scroll"><table class="coverage-matrix"><thead><tr><th scope="col">平台 / 题号</th><th v-for="q in taskQuestions" :key="q.id" scope="col" :title="q.question">{{ q.id }}</th></tr></thead><tbody><tr v-for="p in platformOptions" :key="p.name"><th scope="row">{{ p.name }}</th><td v-for="q in taskQuestions" :key="q.id" :class="questionProgress(p,q).kind" :title="q.id+' · '+q.question+'：'+questionProgress(p,q).label" :aria-label="p.name+' '+q.id+' '+questionProgress(p,q).label">{{ questionProgress(p,q).kind==='done'?'✓':questionProgress(p,q).kind==='missing'?'·':questionProgress(p,q).label }}</td></tr></tbody></table></div><el-table :data="filteredQuestions" max-height="460" row-key="id" empty-text="请先选择所属评测任务"><el-table-column label="选择" width="62"><template #default="{row}"><el-checkbox :model-value="selectedQuestionIds.includes(row.id)" :aria-label="'选择题目 '+row.id" @change="checked=>toggleQuestion(row.id,checked)"/></template></el-table-column><el-table-column prop="id" label="题号" width="85"/><el-table-column prop="question" label="问题" min-width="250"/><el-table-column v-for="p in platformOptions" :key="p.name" :label="p.name" width="95"><template #default="{row}"><span :class="['question-state',questionProgress(p,row).kind]">{{ questionProgress(p,row).label }}</span></template></el-table-column></el-table></div></el-form-item>
       <el-form-item label="对话方式"><el-checkbox v-model="newConversation">每道题新开一个对话（推荐）</el-checkbox><p class="help">避免上一道题影响回答。不勾选表示不限制，助手会记录实际情况。</p></el-form-item>
-      <el-button type="primary" :loading="busy" @click="publish">保存题目，等待关联准活任务</el-button>
+      <el-button type="primary" :loading="busy" @click="publish">创建采集子任务</el-button>
     </el-form></el-card>
-    <section v-show="activeTab==='projects'" class="work-panel">
-      <div class="panel-heading"><div><h2>评测大任务</h2><p>展开查看采集子项目；覆盖率沿用评测任务，按平台与题目去重。回收不撤销已计入的评分。</p></div><el-button :loading="busy" @click="refreshGroups">刷新项目</el-button></div>
-      <div class="group-toolbar"><el-radio-group v-model="projectFilter" @change="projectPage=1"><el-radio-button label="current">当前项目</el-radio-button><el-radio-button label="trash">回收站</el-radio-button></el-radio-group><el-input v-model="groupSearch" clearable placeholder="搜索大任务或采集子项目" @input="projectPage=1"/></div>
-      <p v-if="projectFilter==='trash'" class="help">恢复后保持暂停，不自动恢复准活订单或重新发布。历史关联、成果和评分来源始终保留。</p>
-      <article v-for="group in visibleGroups" :key="group.id" class="task-group">
-        <div class="group-heading"><button class="group-toggle" :aria-expanded="expandedGroups.includes(group.id)" @click="toggleGroup(group.id)"><span>{{ expandedGroups.includes(group.id)?'▾':'▸' }}</span><strong>{{ group.name }}</strong></button><div class="group-actions"><a v-if="group.id!=='unlinked'" :href="'/tasks/'+group.id">题目进度与评分 ↗</a><el-button v-if="group.id!=='unlinked'&&projectFilter!=='trash'" size="small" type="primary" @click="createChild(group)">＋ 新增采集子项目</el-button></div></div>
-        <div class="group-summary"><span>{{ group.children.length }} 个子项目</span><span>待验收 {{ group.pending }}</span><span v-if="group.total_cells">覆盖率 <b>{{ Math.round((group.coverage_rate||0)*100) }}%</b> · {{ group.done_cells||0 }}/{{ group.total_cells }} 格</span><span v-else>尚无评分覆盖记录</span></div>
-        <template v-if="expandedGroups.includes(group.id)"><el-table :data="group.children" empty-text="尚无采集子项目，点击“新增采集子项目”开始配置">
-          <el-table-column label="采集子项目" min-width="210"><template #default="{row}"><strong>{{ row.lineage?'子任务'+String(row.lineage.subtask_no).padStart(2,'0'):row.title }}</strong><small class="progress-note">{{ row.title }}</small><el-button v-if="!row.evaluation&&!row.archived" size="small" link @click="attachEvaluation(row)">关联配置页所选大任务</el-button></template></el-table-column>
+    <section v-if="activeTab==='projects'" class="work-panel">
+
+      <div class="task-scope">
+        <el-radio-group v-model="projectFilter" size="small"><el-radio-button label="current">子任务 {{taskProjects.filter(p=>!p.archived).length}}</el-radio-button><el-radio-button label="trash">回收站</el-radio-button></el-radio-group>
+        <el-input v-model="groupSearch" clearable size="small" placeholder="搜索子任务或平台" style="width:210px"/>
+        <span class="push"></span>
+        <el-button link type="primary" @click="goReview()">样本验收 · 待验收 {{samples.filter(s=>s.status==='pending').length}} →</el-button>
+      </div>
+      <p v-if="projectFilter==='trash'" class="help">恢复后保持暂停，需手动恢复分配。历史关联、成果和评分来源始终保留。</p>
+
+      <el-table :data="children" :empty-text="projectFilter==='trash'?'回收站为空':currentTask?'暂无匹配的子任务，可点击右上角新建子任务':'请先在任务列表创建大任务'">
+        <el-table-column label="子任务" min-width="165"><template #default="{row}"><strong>{{row.lineage?'子任务 '+String(row.lineage.subtask_no).padStart(2,'0'):row.title}}</strong><small v-if="row.lineage" class="progress-note">{{row.title}}</small><template v-if="!row.evaluation&&!row.archived"><el-select v-model="taskId" placeholder="选择大任务" size="small"><el-option v-for="t in evaluationTasks" :key="t.id" :label="t.name" :value="t.id"/></el-select><el-button link :disabled="!taskId" @click="attachEvaluation(row)">关联大任务</el-button></template></template></el-table-column>
           <el-table-column prop="platform" label="平台" width="90"/>
-          <el-table-column label="验收进度" width="140"><template #default="{row}">{{ projectProgress(row).accepted }} / {{ projectProgress(row).target }} 份<el-progress :percentage="projectProgress(row).target?Math.round(projectProgress(row).accepted/projectProgress(row).target*100):0" :show-text="false"/></template></el-table-column>
-          <el-table-column label="准活任务" min-width="180"><template #default="{row}"><a v-if="row.task_link" :href="row.task_link.url" target="_blank" rel="noopener">#{{ row.task_link.task_id }} {{ row.task_link.title }}</a><el-button v-else-if="!row.archived" size="small" @click="publishToZhun(row)">带到准活发布</el-button><small class="progress-note">{{ lifecycleLabel(row) }}</small></template></el-table-column>
-          <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="row.archived?'info':projectProgress(row).complete?'success':'primary'">{{ row.archived?'已回收':projectProgress(row).complete?'已验收':!row.active?'已暂停':row.task_link?'已发布':'待发布' }}</el-tag></template></el-table-column>
+          <el-table-column label="采集 / 验收" width="150"><template #default="{row}"><small class="progress-note">已交 {{ new Set(samples.filter(s=>s.project===row.id&&s.status!=='rejected').map(s=>s.question)).size }} / {{row.questions.length}} 题</small>已验收 {{ projectProgress(row).accepted }} / {{ projectProgress(row).target }} 份<el-progress :percentage="projectProgress(row).target?Math.round(projectProgress(row).accepted/projectProgress(row).target*100):0" :show-text="false"/></template></el-table-column>
+          <el-table-column label="Agent 执行" width="185"><template #default="{row}"><template v-if="!row.archived"><el-button type="primary" size="small" :disabled="busy||!row.active||projectProgress(row).complete" @click="copyAgent(row)">复制 Agent 指令</el-button><div><el-button link size="small" @click="goReview(row)">查看样本</el-button><el-button link size="small" type="danger" @click="revokeAgent(row)">撤销授权</el-button></div></template></template></el-table-column>
+          <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="row.archived?'info':projectProgress(row).complete?'success':'primary'">{{ row.archived?'已回收':projectProgress(row).complete?'已验收':!row.active?'已暂停':row.collecting?'采集中':samples.some(s=>s.project===row.id&&s.status==='revision')?'待补充':samples.some(s=>s.project===row.id&&s.status==='pending')?'待验收':'可采集' }}</el-tag></template></el-table-column>
           <el-table-column label="操作" min-width="200"><template #default="{row}"><el-button v-if="row.archived" size="small" link type="primary" :disabled="busy" @click="restoreProject(row)">恢复记录</el-button><template v-else><el-button v-if="!projectProgress(row).complete&&!['cancelled','deleted','cancellation_requested'].includes(row.lifecycle?.status)" size="small" link :disabled="busy" @click="toggle(row)">{{ row.active?'暂停分配':'恢复分配' }}</el-button><el-button size="small" link type="danger" :disabled="busy" @click="deleteProject(row)">移入回收站</el-button><el-button v-if="row.evaluation" size="small" link :disabled="busy" @click="syncEvaluation(row)">同步评分</el-button></template><el-button size="small" link @click="showHistory(row)">操作记录</el-button></template></el-table-column>
-        </el-table></template>
-      </article>
-      <el-empty v-if="!groupedProjects.length" :description="projectFilter==='trash'?'回收站为空':'没有匹配的大任务'"/>
-      <div class="project-pages"><span class="help">共 {{ groupedProjects.length }} 个大任务 · 每页最多 6 个</span><el-button v-if="projectPage>1" size="small" @click="projectPage--">上一页</el-button><span>{{ projectPage }} / {{ Math.max(1,Math.ceil(groupedProjects.length/6)) }}</span><el-button v-if="projectPage*6<groupedProjects.length" size="small" @click="projectPage++">更多</el-button></div>
-      <el-dialog v-model="historyOpen" title="子项目操作记录" width="min(560px,92vw)"><p v-for="(item,i) in historyRows" :key="i">{{ item.action==='archive'?'移入回收站':'恢复记录' }} · {{ item.actor }} · {{ new Date(item.created*1000).toLocaleString() }}</p><p v-if="!historyRows.length">暂无回收或恢复记录</p></el-dialog>
-    </section><section v-show="activeTab==='review'" class="work-panel"><div class="panel-heading"><div><h2>原始样本与验收</h2><p>验收通过仅计入有效样本，不自动付款。迟交样本保留，可核对证据后填写理由并强制通过；通过后计入配额，已被重新占用的名额不能重复计入。</p></div></div><div v-if="focusedProject||focusedWorker" class="scope-banner"><div><strong>当前只显示准活跳转的范围：</strong>{{ focusDescription }}<span class="scope-count">（{{ reviewScope.length }} 条样本，其中待验收 {{ reviewScope.filter(s=>s.status==='pending').length }}）</span><p v-if="hiddenPending" class="scope-warn">另有 {{ hiddenPending }} 条待验收样本不在此范围内，列表中看不到。</p></div><div class="scope-actions"><el-button v-if="hiddenPending" type="warning" @click="showAllPending">查看全部 {{ samples.filter(s=>s.status==='pending').length }} 条待验收</el-button><el-button @click="focusedProject='';focusedWorker=''">查看全部样本</el-button></div></div><div class="review-filters"><el-input v-model="sampleSearch" clearable placeholder="搜索题目、项目或参与者"/><el-select v-model="sampleState"><el-option label="全部状态" value=""/><el-option label="待验收" value="pending"/><el-option label="已通过" value="accepted"/><el-option label="迟交待核对" value="late"/><el-option label="待补充" value="revision"/><el-option label="已驳回" value="rejected"/></el-select><el-button @click="load">刷新结果</el-button></div>
-    <el-button type="primary" :disabled="busy||!reviewSelection.some(eligibleForApproval)" @click="batchAccept(false)">批量通过（{{ reviewSelection.filter(eligibleForApproval).length }}）</el-button><el-button type="warning" :disabled="busy||!reviewSelection.length" @click="batchAccept(true)">批量强制通过（{{ reviewSelection.length }}）</el-button><el-table :data="filteredSamples" @selection-change="rows=>reviewSelection=rows" stripe empty-text="暂无符合条件的样本"><el-table-column type="selection" width="45" :selectable="row=>['pending','late'].includes(row.status)"/><el-table-column label="来源编号" min-width="190"><template #default="{row}"><span v-if="row.source_label" class="source-id">{{ row.source_label }}</span><template v-else>{{ row.project_title }} · 第{{ row.question_no }}题<small class="source-id">未编号</small></template></template></el-table-column><el-table-column prop="prompt" label="题目" min-width="210"/><el-table-column prop="platform" label="WebChat 渠道" width="120"/><el-table-column label="准活参与者" min-width="130"><template #default="{row}">{{ row.worker_name || '姓名同步中' }}<small style="display:block">{{ row.worker }}</small></template></el-table-column><el-table-column label="验收状态" min-width="200"><template #default="{row}"><el-tag :type="row.status==='accepted'?'success':row.status==='pending'?'warning':'info'">{{ row.forced_acceptance ? "已通过（人工强制）" : statusLabel(row.status) }}</el-tag><p v-for="b in row.review_blockers" :key="b" style="color:#a55b12"><el-button v-if="b.startsWith('引用采集不完整')" link type="warning" @click="citationDetail=row.citation_diagnostics">{{ row.citation_diagnostics?.summary || b }} · 查看原因</el-button><template v-else>{{ b }}</template></p><small v-if="row.review">{{ row.review.reason }}</small></template></el-table-column><el-table-column label="操作" width="175" fixed="right">
+      </el-table>
+
+      <el-dialog v-model="historyOpen" title="子任务操作记录" width="min(560px,92vw)"><p v-for="(item,i) in historyRows" :key="i">{{ item.action==='archive'?'移入回收站':'恢复记录' }} · {{ item.actor }} · {{ new Date(item.created*1000).toLocaleString() }}</p><p v-if="!historyRows.length">暂无回收或恢复记录</p></el-dialog>
+    </section><section v-if="activeTab==='review'" class="work-panel"><div class="review-filters"><el-input v-model="sampleSearch" clearable placeholder="搜索题目、子任务或参与者"/><el-select v-model="sampleState"><el-option label="全部状态" value=""/><el-option label="待验收" value="pending"/><el-option label="已通过" value="accepted"/><el-option label="迟交待核对" value="late"/><el-option label="待补充" value="revision"/><el-option label="已驳回" value="rejected"/></el-select><el-button @click="load">刷新结果</el-button></div>
+    <el-button type="primary" :disabled="busy||!reviewSelection.some(eligibleForApproval)" @click="batchAccept(false)">批量通过（{{ reviewSelection.filter(eligibleForApproval).length }}）</el-button><el-button type="warning" :disabled="busy||!reviewSelection.length" @click="batchAccept(true)">批量强制通过（{{ reviewSelection.length }}）</el-button><el-button type="danger" :disabled="busy||!rejectable.length" @click="batchReject">批量拒绝（{{ rejectable.length }}）</el-button>
+    <el-table :data="filteredSamples" @selection-change="rows=>reviewSelection=rows" stripe empty-text="暂无符合条件的样本"><el-table-column type="selection" width="45" :selectable="row=>['pending','late'].includes(row.status)"/><el-table-column label="来源编号" min-width="190"><template #default="{row}"><span v-if="row.source_label" class="source-id">{{ row.source_label }}</span><template v-else>{{ row.project_title }} · 第{{ row.question_no }}题<small class="source-id">未编号</small></template></template></el-table-column><el-table-column prop="prompt" label="题目" min-width="210"/><el-table-column prop="platform" label="WebChat 渠道" width="120"/><el-table-column label="执行端" min-width="130"><template #default="{row}">{{ row.worker_name || 'Agent' }}<small style="display:block">{{ row.worker }}</small></template></el-table-column><el-table-column label="验收状态" min-width="200"><template #default="{row}"><el-tag :type="row.status==='accepted'?'success':row.status==='pending'?'warning':'info'">{{ row.forced_acceptance ? "已通过（人工强制）" : statusLabel(row.status) }}</el-tag><p v-for="b in row.review_blockers" :key="b" style="color:#a55b12"><el-button v-if="b.startsWith('引用采集不完整')" link type="warning" @click="citationDetail=row.citation_diagnostics">{{ row.citation_diagnostics?.summary || b }} · 查看原因</el-button><template v-else>{{ b }}</template></p><small v-if="row.review">{{ row.review.reason }}</small></template></el-table-column><el-table-column label="操作" width="175" fixed="right">
       <template #default="{row}">
         <el-button :disabled="busy" @click="openEvidence(row)">打开证据</el-button>
         <el-button v-if="row.status==='pending'" link type="danger" :disabled="busy" @click="rejectSample(row)">拒收</el-button>
@@ -49,47 +65,31 @@
 <script setup>
 import {ref,computed,onMounted} from 'vue'
 import {ElMessageBox,ElMessage} from 'element-plus'
-import {useRoute} from 'vue-router'
+import {useRoute,useRouter} from 'vue-router'
 import {getToken} from '../composables/useWebSocket'
 const platformOptions=[{name:'ds',url:'https://chat.deepseek.com/'},{name:'豆包',url:'https://www.doubao.com/chat/'},{name:'kimi',url:'https://www.kimi.com/zh'},{name:'qwen',url:'https://www.qianwen.com/'},{name:'文心',url:'https://wenxin.baidu.com/?enter_type=yiyan_site'}]
 const selectedPlatforms=ref(['豆包']),newConversation=ref(true)
 const form=ref({title:'',replicas:1,batch_size:5}),error=ref(''),busy=ref(false),projects=ref([]),samples=ref([]),selected=ref(null),reason=ref('')
-const projectPage=ref(1)
-const projectFilter=ref('current'),groupSearch=ref(''),expandedGroups=ref([]),historyOpen=ref(false),historyRows=ref([])
-const groupedProjects=computed(()=>{
- const groups=new Map(evaluationTasks.value.map(t=>[String(t.id),{...t,id:String(t.id),children:[],pending:0}]))
- for(const p of projects.value){
-  if(!!p.archived!==(projectFilter.value==='trash'))continue
-  const id=String(p.evaluation?.task_id||'unlinked')
-  if(!groups.has(id))groups.set(id,{id,name:p.evaluation?.task_name||'待关联的历史项目',children:[],pending:0})
-  groups.get(id).children.push(p)
- }
- const query=groupSearch.value.trim().toLowerCase()
- return [...groups.values()].filter(g=>(projectFilter.value!=='trash'||g.children.length)&&(!query||[g.name,...g.children.map(p=>p.title)].join(' ').toLowerCase().includes(query))).map(g=>{
-  g.children.sort((a,b)=>(b.created||0)-(a.created||0)||(b.lineage?.subtask_no||0)-(a.lineage?.subtask_no||0))
-  g.pending=samples.value.filter(s=>s.status==='pending'&&g.children.some(p=>p.id===s.project)).length
-  return g
- }).sort((a,b)=>String(b.created_at||b.created||'').localeCompare(String(a.created_at||a.created||'')))
-})
-const visibleGroups=computed(()=>groupedProjects.value.slice((projectPage.value-1)*6,projectPage.value*6))
-function toggleGroup(id){expandedGroups.value=expandedGroups.value.includes(id)?expandedGroups.value.filter(x=>x!==id):[...expandedGroups.value,id]}
-function lifecycleLabel(row){return {deleted:'准活已移入回收站',cancelled:'准活已取消',cancellation_requested:'准活取消处理中',open:'准活已发布',hidden:'准活未发布'}[row.lifecycle?.status]||(row.task_link?'等待同步准活状态（约1分钟）':'尚未发布')}
-async function createChild(group){taskId.value=group.id;form.value.title=group.name;activeTab.value='create';await loadTaskQuestions()}
-async function refreshGroups(){await load();await safe(async()=>{evaluationTasks.value=await taskApi('')});projectPage.value=Math.min(projectPage.value,Math.max(1,Math.ceil(groupedProjects.value.length/6)))}
-async function showHistory(row){await safe(async()=>{historyRows.value=await api('projects/'+row.id+'/history');historyOpen.value=true})}
-async function restoreProject(row){try{await ElMessageBox.confirm('恢复后保持暂停，准活任务与订单不会自动恢复。','恢复子项目',{confirmButtonText:'恢复记录'})}catch{return}await safe(async()=>{await api('projects/'+row.id+'/restore',{});projects.value=await api('projects');ElMessage.success('已恢复，当前保持暂停')})}
+const projectFilter=ref('current'),groupSearch=ref(''),historyOpen=ref(false),historyRows=ref([])
+const currentTask=computed(()=>evaluationTasks.value.find(t=>String(t.id)===scopeId))
+const childName=p=>[p.lineage?'子任务 '+String(p.lineage.subtask_no).padStart(2,'0'):'',p.title,p.platform].filter(Boolean).join(' · ')
+const children=computed(()=>taskProjects.value.filter(p=>!!p.archived===(projectFilter.value==='trash')&&childName(p).toLowerCase().includes(groupSearch.value.trim().toLowerCase())).sort((a,b)=>b.created-a.created||(b.lineage?.subtask_no||0)-(a.lineage?.subtask_no||0)))
+function changeTask(id){router.push({path:'/tasks',query:{tab:activeTab.value==='review'?'review':'collect',...(id?{task_id:id}:{})}})}
+function goReview(row){router.push({path:'/tasks',query:{tab:'review',task_id:scopeId,...(row?{project:row.id}:{})}})}
 
-const route=useRoute(),taskId=ref(route.query.task_id||''),evaluationTasks=ref([])
-const activeTab=ref(route.query.view==='review'?'review':route.query.task_id?'create':'projects'),sampleSearch=ref(''),sampleState=ref('')
+async function createChild(group){if(!selectedPlatforms.value.length)selectedPlatforms.value=['豆包'];taskId.value=group.id;form.value.title=group.name;activeTab.value='create';await loadTaskQuestions()}
+async function refreshGroups(){await load();await safe(async()=>{evaluationTasks.value=await taskApi('')})}
+async function showHistory(row){await safe(async()=>{historyRows.value=await api('projects/'+row.id+'/history');historyOpen.value=true})}
+async function restoreProject(row){try{await ElMessageBox.confirm('恢复后保持暂停，需手动恢复分配。','恢复子任务',{confirmButtonText:'恢复记录'})}catch{return}await safe(async()=>{await api('projects/'+row.id+'/restore',{});projects.value=await api('projects');ElMessage.success('已恢复，当前保持暂停')})}
+
+const router=useRouter(),route=useRoute(),scopeId=String(route.query.task_id||''),taskId=ref(scopeId==='unlinked'?'':scopeId),evaluationTasks=ref([])
+const activeTab=ref(route.query.tab==='review'||route.query.view==='review'?'review':'projects'),sampleSearch=ref(''),sampleState=ref('')
 const focusedProject=ref(route.query.project||''),focusedWorker=ref(route.query.worker||'')
 const statusRank={pending:0,late:1,revision:2,rejected:3,accepted:4}
 const filteredSamples=computed(()=>samples.value.filter(s=>(!focusedProject.value||s.project===focusedProject.value)&&(!focusedWorker.value||s.worker===focusedWorker.value)&&(!sampleState.value||s.status===sampleState.value)&&[s.prompt,s.project_title,s.source_label||'',s.worker_name,s.worker].join(' ').toLowerCase().includes(sampleSearch.value.toLowerCase())).map((s,i)=>[s,i]).sort((a,b)=>(statusRank[a[0].status]??5)-(statusRank[b[0].status]??5)||a[1]-b[1]).map(x=>x[0]))
 const reviewScope=computed(()=>samples.value.filter(s=>(!focusedProject.value||s.project===focusedProject.value)&&(!focusedWorker.value||s.worker===focusedWorker.value)))
-const scopedProjects=computed(()=>focusedProject.value?projects.value.filter(p=>p.id===focusedProject.value):projects.value)
-const scopeLabel=computed(()=>focusedProject.value||focusedWorker.value?'（当前筛选）':'')
-const hiddenPending=computed(()=>samples.value.filter(s=>s.status==='pending').length-reviewScope.value.filter(s=>s.status==='pending').length)
-const focusDescription=computed(()=>{const parts=[];if(focusedProject.value){const p=projects.value.find(x=>x.id===focusedProject.value);parts.push('项目「'+(p?p.title+' · '+p.platform:focusedProject.value.slice(0,8))+'」')}if(focusedWorker.value){const s=samples.value.find(x=>x.worker===focusedWorker.value);parts.push('参与者 '+(s?.worker_name?s.worker_name+'（'+focusedWorker.value+'）':focusedWorker.value))}return parts.join(' · ')})
-function showAllPending(){focusedProject.value='';focusedWorker.value='';sampleSearch.value='';sampleState.value='pending';activeTab.value='review'}
+const taskProjects=computed(()=>projects.value.filter(p=>!scopeId||String(p.evaluation?.task_id||'unlinked')===scopeId))
+
 const taskQuestions=ref([]),selectedQuestionIds=ref([]),questionSearch=ref(''),taskCoverage=ref({}),loadedTaskId=ref('')
 const filteredQuestions=computed(()=>taskQuestions.value.filter(q=>(q.id+' '+q.question).toLowerCase().includes(questionSearch.value.toLowerCase())))
 const modelKeys={ds:'deepseek','豆包':'doubao',kimi:'kimi',qwen:'qwen','文心':'ernie'}
@@ -112,9 +112,13 @@ function platformCompleted(p){return taskQuestions.value.filter(q=>taskCoverage.
 function toggleQuestion(id,checked){selectedQuestionIds.value=checked?[...new Set([...selectedQuestionIds.value,id])]:selectedQuestionIds.value.filter(x=>x!==id)}
 function selectVisibleQuestions(){selectedQuestionIds.value=[...new Set([...selectedQuestionIds.value,...filteredQuestions.value.map(q=>q.id)])]}
 const showSample=computed({get:()=>!!selected.value,set:v=>{if(!v)selected.value=null}})
-async function api(path,body){const r=await fetch('/api/crowd/admin/'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+getToken(),'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});const d=await r.json();if(!r.ok)throw Error(d.detail||'请求失败');return d}
+let brandId=''
+async function api(path,body){const r=await fetch('/api/crowd/admin/'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+getToken(),'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});const d=await r.json();if(!r.ok)throw Error(d.detail||'请求失败')
+ if(path==='projects'&&!body&&brandId&&!scopeId)return d.filter(p=>(p.evaluation?.brand_id||p.lineage?.brand_id||'ucloud')===brandId)
+ return d}
 async function safe(fn){error.value='';busy.value=true;try{await fn()}catch(e){error.value=e.message}finally{busy.value=false}}
-async function load(){await safe(async()=>{[projects.value,samples.value]=await Promise.all([api('projects'),api('samples')])})}
+function limitScope(){const ids=new Set(taskProjects.value.map(p=>p.id));samples.value=samples.value.filter(s=>ids.has(s.project))}
+async function load(){await safe(async()=>{[projects.value,samples.value]=await Promise.all([api('projects'),api('samples')]);limitScope()})}
 async function taskApi(path){const r=await fetch('/api/tasks'+path,{headers:{Authorization:'Bearer '+getToken()}});const d=await r.json();if(!r.ok)throw Error(d.detail||'任务加载失败');return d.data}
 async function fetchTaskQuestions(preserve=false){
  if(!taskId.value)throw Error('请先选择所属评测任务')
@@ -126,8 +130,8 @@ async function fetchTaskQuestions(preserve=false){
  if(!form.value.title)form.value.title=d.task.name
 }
 async function loadTaskQuestions(){taskQuestions.value=[];selectedQuestionIds.value=[];taskCoverage.value={};loadedTaskId.value='';await safe(()=>fetchTaskQuestions())}
-async function refreshQuestionProgress(){await safe(async()=>{[projects.value,samples.value]=await Promise.all([api('projects'),api('samples')]);await fetchTaskQuestions(true)})}
-async function attachEvaluation(row){await safe(async()=>{if(!taskId.value)throw Error('请先在上方选择所属评测任务');await api('projects/'+row.id+'/evaluation',{task_id:taskId.value});projects.value=await api('projects');ElMessage.success('已关联大任务并同步已通过样本')})}
+async function refreshQuestionProgress(){await safe(async()=>{[projects.value,samples.value]=await Promise.all([api('projects'),api('samples')]);limitScope();await fetchTaskQuestions(true)})}
+async function attachEvaluation(row){await safe(async()=>{if(!taskId.value)throw Error('请选择大任务');await api('projects/'+row.id+'/evaluation',{task_id:taskId.value});projects.value=await api('projects');ElMessage.success('已关联大任务并同步已通过样本')})}
 async function syncEvaluation(row){await safe(async()=>{const r=await api('projects/'+row.id+'/sync-evaluation',{});ElMessage.success('已同步 '+r.completed+' 道题'+(r.conflicts?.length?'；'+r.conflicts.length+' 道题已有其他批次结果，未覆盖':''))})}
 
 async function publish(){await safe(async()=>{
@@ -135,13 +139,13 @@ async function publish(){await safe(async()=>{
  if(loadedTaskId.value!==taskId.value)throw Error('请先加载所属任务的题目')
  const questions=taskQuestions.value.filter(q=>selectedQuestionIds.value.includes(q.id)).map(q=>q.question)
  if(!taskId.value)throw Error('请先选择所属评测任务：传出去的每道题都按 品牌 / 大任务 / 子任务 / 题 编号')
- if(!form.value.title.trim())throw Error('请填写项目名称')
+ if(!form.value.title.trim())throw Error('请填写子任务名称')
  if(!selectedPlatforms.value.length)throw Error('请至少选择一个采集平台')
  if(!questions.length)throw Error('请至少勾选一道题')
  const conditions={}
  if(newConversation.value)conditions.new_conversation=true
  const chosen=platformOptions.filter(p=>selectedPlatforms.value.includes(p.name)),multiple=chosen.length>1
- try{for(const p of chosen){await api('projects',{...form.value,task_id:taskId.value,title:multiple?form.value.title+' · '+p.name:form.value.title,platform:p.name,entry_url:p.url,questions,conditions});selectedPlatforms.value=selectedPlatforms.value.filter(name=>name!==p.name)}projectPage.value=1;projectFilter.value='current';expandedGroups.value=[String(taskId.value)];activeTab.value='projects';ElMessage.success('项目已保存，请带到准活发布')}finally{projects.value=await api('projects')}
+ try{for(const p of chosen){await api('projects',{...form.value,task_id:taskId.value,title:multiple?form.value.title+' · '+p.name:form.value.title,platform:p.name,entry_url:p.url,questions,conditions});selectedPlatforms.value=selectedPlatforms.value.filter(name=>name!==p.name)}groupSearch.value='';projectFilter.value='current';activeTab.value='projects';ElMessage.success('已创建，请复制 Agent 指令')}finally{projects.value=await api('projects')}
 })}
 
 function projectProgress(row){
@@ -152,7 +156,7 @@ function projectProgress(row){
  return {accepted,target,complete:target>0&&accepted===target}
 }
 async function deleteProject(row){
- try{await ElMessageBox.confirm('将「'+row.title+'」移入回收站？保留成果、历史关联与已计入的评分，可恢复。关联准活任务须先取消并结清；状态每分钟同步一次。','移入回收站',{type:'warning',confirmButtonText:'移入回收站',cancelButtonText:'取消'})}catch{return}
+ try{await ElMessageBox.confirm('将「'+row.title+'」移入回收站？保留成果、历史关联与已计入的评分，可恢复。','移入回收站',{type:'warning',confirmButtonText:'移入回收站',cancelButtonText:'取消'})}catch{return}
  await safe(async()=>{await api('projects/'+row.id+'/delete',{});projects.value=await api('projects');ElMessage.success('已移入回收站，历史记录保留')})
 }
 
@@ -178,6 +182,28 @@ async function batchAccept(force) {
       reason = result.value.trim()
     } catch { return }
   }
+  await submitBatch(rows, force ? 'force_accepted' : 'accepted', reason)
+}
+const rejectable = computed(() => reviewSelection.value.filter(row => row.status === 'pending'))
+async function batchReject() {
+  const rows = rejectable.value
+  if (!rows.length) return
+  const skipped = reviewSelection.value.length - rows.length
+  const common = rows[0].review_blockers.join('、')
+  let reason
+  try {
+    const result = await ElMessageBox.prompt(
+      `将拒绝 ${rows.length} 条待验收样本，不计入评分。${skipped ? '跳过 ' + skipped + ' 条迟交样本。' : ''}请填写统一拒收原因。`,
+      '确认批量拒绝',
+      { type: 'warning', confirmButtonText: '确认拒绝', cancelButtonText: '取消',
+        inputValue: rows.every(row => row.review_blockers.join('、') === common) ? common.slice(0, 1000) : '',
+        inputValidator: value => (value?.trim() && value.length <= 1000) || '请输入 1–1000 字的拒收原因' }
+    )
+    reason = result.value.trim()
+  } catch { return }
+  await submitBatch(rows, 'rejected', reason)
+}
+async function submitBatch(rows, decision, reason) {
   await safe(async () => {
     const failures = [], unsynced = new Set()
     let done = 0
@@ -185,8 +211,8 @@ async function batchAccept(force) {
       const group = rows.slice(offset, offset + 100)
       try {
         const response = await api('samples/batch-review', {
-          sample_ids: group.map(row => row.id), decision: force ? 'force_accepted' : 'accepted',
-          reason, confirmed: force
+          sample_ids: group.map(row => row.id), decision,
+          reason, confirmed: decision !== 'accepted'
         })
         for (const result of response.results) {
           if (result.error) {
@@ -200,10 +226,10 @@ async function batchAccept(force) {
         break
       }
     }
-    samples.value = await api('samples')
+    samples.value = await api('samples');limitScope()
     reviewSelection.value = []
-    if (done) ElMessage.success('已通过 ' + done + ' 条')
-    if (unsynced.size) failures.push(unsynced.size + ' 个项目评分同步失败，可在项目管理重试')
+    if (done) ElMessage.success((decision === 'rejected' ? '已拒收 ' : '已通过 ') + done + ' 条')
+    if (unsynced.size) failures.push(unsynced.size + ' 个项目评分同步失败，可在子任务页重试')
     if (failures.length) error.value = failures.join('；')
   })
 }
@@ -211,7 +237,7 @@ async function rejectSample(row) {
   let reason
   try {
     const result = await ElMessageBox.prompt(
-      '拒收后，样本将标记为已拒收，并同步到准活。请填写拒收原因。',
+      '拒收后，样本将标记为已拒收。请填写拒收原因。',
       '确认拒收',
       { type: 'warning', confirmButtonText: '确认拒收', cancelButtonText: '取消',
         inputValue: row.review_blockers.join('、').slice(0, 1000),
@@ -221,19 +247,41 @@ async function rejectSample(row) {
   } catch { return }
   await safe(async () => {
     await api('samples/' + row.id + '/review', { decision: 'rejected', reason })
-    samples.value = await api('samples')
+    samples.value = await api('samples');limitScope()
     ElMessage.success('样本已拒收')
   })
 }
 
-async function review(decision){await safe(async()=>{if(decision==='accepted'&&!reason.value.trim())reason.value='验收通过';if(!reason.value.trim())throw Error('请填写验收理由，再提交处理结果');if(decision==='force_accepted'){try{await ElMessageBox.confirm('强制通过会保留缺项和条件不符记录，并计入通过配额；正式任务按约定单价进入待人工结算，不会自动付款。原因：'+reason.value,'确认强制通过',{type:'warning',confirmButtonText:'确认强制通过',cancelButtonText:'取消'})}catch{return}}const reviewed=await api('samples/'+selected.value.id+'/review',{decision,reason:reason.value,confirmed:decision==='force_accepted'});selected.value=null;samples.value=await api('samples');if(reviewed.sync_error)error.value=reviewed.sync_error})}
+async function review(decision){await safe(async()=>{if(decision==='accepted'&&!reason.value.trim())reason.value='验收通过';if(!reason.value.trim())throw Error('请填写验收理由，再提交处理结果');if(decision==='force_accepted'){try{await ElMessageBox.confirm('强制通过会保留缺项和条件不符记录，并计入通过配额。原因：'+reason.value,'确认强制通过',{type:'warning',confirmButtonText:'确认强制通过',cancelButtonText:'取消'})}catch{return}}const reviewed=await api('samples/'+selected.value.id+'/review',{decision,reason:reason.value,confirmed:decision==='force_accepted'});selected.value=null;samples.value=await api('samples');limitScope();if(reviewed.sync_error)error.value=reviewed.sync_error})}
 function statusLabel(s){return {pending:'待验收',accepted:'已通过',revision:'待补充',rejected:'已拒收',late:'迟交待核对'}[s]||s}
 
-async function publishToZhun(row){await safe(async()=>{const r=await api('projects/'+row.id+'/link-code',{});window.location.assign('https://zhun.ai/#publish/skill/geo/'+encodeURIComponent(r.code))})}
-onMounted(async()=>{await load();await safe(async()=>{evaluationTasks.value=await taskApi('');if(!taskId.value&&evaluationTasks.value.length)taskId.value=evaluationTasks.value[0].id;expandedGroups.value=groupedProjects.value.slice(0,1).map(g=>g.id)});if(taskId.value)await loadTaskQuestions()})
+const instruction=ref(''),fallback=ref(false)
+async function revokeAgent(row){
+ try{await ElMessageBox.confirm('撤销指令和设备权限，释放未交题目，已交样本保留。','撤销授权')}catch{return}
+ await safe(async()=>{await api('projects/'+row.id+'/agent/revoke',{});await load();ElMessage.success('已撤销')})
+}
+async function copyAgent(row){await safe(async()=>{
+ const origin=location.origin
+ const r=await api('projects/'+row.id+'/agent/issue',{})
+ const text=`请在接收此指令的 Windows 或 macOS 本机执行 GEO 评测，限定子任务 ${row.id}，平台 ${row.platform}，共 ${row.questions.length} 题。直接下载 ${origin}/geo-agent.zip?v=20261209-direct-4 ，解压到本任务独立目录，先读 geo-agent/SKILL.md。使用 20261209-direct-4 或更新版本。先识别执行电脑系统。macOS 下文所有 python 命令均使用 python3（3.10+），凭据由客户端保存到当前用户的登录钥匙串，不使用 sudo，不运行 .cmd。Windows 使用 python（3.10+）。无需截图，不测试截图能力，不上传图片。保留当前题页面原文、回答、引用和采集条件。按指南用独立有头 Chrome + CDP，设置本次进程环境 GEO_CROWD_HOME 为用户目录下 .geo-direct/${row.id} 的绝对路径，所有命令保持一致。运行 python scripts/client.py doctor --url ${origin}。用 python scripts/client.py bind --url ${origin} --code-stdin 通过标准输入绑定，禁止在命令行、日志和回复中输出授权值。核验 projects，再 claim --project ${row.id}。只采集分配题目，已提交的跳过，逐题验证、上传，每完成7题且还有题时休息5分钟。需要登录时等我操作。核对回执后释放并汇报，不代替验收。一次性授权（144小时有效，绑定后设备授权另计144小时，仅最新复制有效）：${r.code}`
+ try{await navigator.clipboard.writeText(text);ElMessage.success('已复制，粘贴给星图或 WorkBuddy。144 小时内绑定，绑定后设备授权有效 144 小时，替换旧设备。')}
+ catch{instruction.value=text;fallback.value=true}
+})}
+onMounted(async()=>{
+ if(!scopeId){
+  await safe(async()=>{const r=await fetch('/api/brands/current',{headers:{Authorization:'Bearer '+getToken()}});if(!r.ok)throw Error('读取品牌失败');brandId=(await r.json()).data.id})
+  if(!brandId)return
+ }
+ await safe(async()=>{evaluationTasks.value=await taskApi('')})
+ if(activeTab.value==='projects'&&!scopeId&&evaluationTasks.value.length){
+   await router.replace({path:'/tasks',query:{tab:'collect',task_id:evaluationTasks.value[0].id}})
+   return
+ }
+ await load()
+})
 </script>
 <style scoped>
-.group-toolbar{display:flex;gap:16px;margin:12px 0}.group-toolbar .el-input{max-width:320px}.task-group{border:1px solid #dde5ed;border-radius:12px;margin:14px 0;overflow:hidden}.group-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 16px 6px;background:#f5f8fc}.group-toggle{display:flex;gap:12px;border:0;background:none;text-align:left;font:inherit;cursor:pointer;font-size:16px;color:#24364d}.group-actions{display:flex;align-items:center;gap:16px;font-size:13px}.group-summary{display:flex;gap:24px;padding:5px 16px 14px;background:#f5f8fc;font-size:13px;color:#65758a}@media(max-width:700px){.group-heading{align-items:flex-start;flex-direction:column}.group-summary,.group-toolbar{flex-wrap:wrap;gap:12px}}
+.task-scope{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 0 14px}.task-scope .push{flex:1}.task-scope span{color:#64748b;font-size:13px}
 
 /* 众包评测：沿用 GEO 全局变量（App.vue :root），与任务/看板页一致。
    字号阶梯：页面标题 22 / 区块标题 16 / 正文 14 / 辅助 13 / 注释 12。 */

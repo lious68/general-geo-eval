@@ -69,7 +69,8 @@ async function handleLogin() {
       setRole(data.data.role || 'viewer')
       setUsername(data.data.username || username.value)
       ElMessage.success(isFirstLogin.value ? '密码设置成功' : '登录成功')
-      router.push('/dashboard')
+      const target = router.currentRoute.value.query.next
+      router.replace(typeof target==='string' && /^\/tasks(?:\/[a-zA-Z0-9_-]+)?(?:\?|$)/.test(target) ? target : '/tasks')
     } else {
       ElMessage.error(data.detail || '登录失败')
     }

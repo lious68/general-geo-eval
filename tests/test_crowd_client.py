@@ -9,6 +9,7 @@ from test_crowd import sample
 spec=importlib.util.spec_from_file_location('crowd_client',Path(__file__).resolve().parents[1]/'skills/geo-crowd/scripts/client.py')
 client=importlib.util.module_from_spec(spec);spec.loader.exec_module(client)
 
+@pytest.mark.skipif(client.os.name!='nt',reason='Windows DPAPI only')
 def test_device_encryption():
     secret=b'test-device-token'
     encrypted=client.protect(secret)
@@ -50,7 +51,14 @@ def test_preflight_contract(tmp_path):
     body['citations']=[{'kind':'citation','url':None}]
     with pytest.raises(ValueError,match=r'citations\[0\].url'):client.validate_sample(body)
     body=valid_sample();body['evidence']['screenshots']=[]
-    with pytest.raises(ValueError,match='1–20'):client.validate_sample(body)
+    assert client.validate_sample(body)['screenshots']==0
+    body['evidence'].pop('screenshots')
+    assert client.validate_sample(body)['valid']
+    body['screenshot_paths']=[]
+    client.save(tmp_path/'text.json',body)
+    assert client.validate_sample(client.prepare_sample(tmp_path/'text.json'))['screenshots']==0
+    body['evidence']['screenshots']=[{}]
+    with pytest.raises(ValueError):client.validate_sample(body)
     body=valid_sample();body['conditions']['collected_at']='2026-09-25T14:00:00'
     with pytest.raises(ValueError,match='collected_at'):client.validate_sample(body)
 
@@ -106,3 +114,86 @@ def test_heartbeat_success_reports_expiry(tmp_path,monkeypatch):
     client.heartbeat_loop('a'*32)
     state=client.read(tmp_path/'heartbeat.json')
     assert state['state']=='stopped' and state['last_success'] and state['expires']==9999999999
+
+
+@pytest.mark.skipif(client.sys.platform!='darwin',reason='requires a real Mac login keychain')
+def test_native_macos_keychain():
+    import secrets
+    name='geo-test-'+secrets.token_hex(16)
+    client.keychain('add',name,b'first')
+    try:
+        assert client.keychain('get',name)==b'first'
+        client.keychain('update',name,b'updated')
+        assert client.keychain('get',name)==b'updated'
+    finally:
+        client.keychain('delete',name)
+
+
+def test_mac_cli_full_flow(tmp_path,monkeypatch):
+    monkeypatch.setattr(client,'HOME',tmp_path)
+    monkeypatch.setattr(client.sys,'platform','darwin')
+    vault={}
+    def fake(action,key,data=None):
+        if action=='get':return vault[key]
+        if action=='delete':return vault.pop(key,None)
+        if action=='update':assert key in vault
+        vault[key]=data
+    monkeypatch.setattr(client,'keychain',fake)
+    monkeypatch.setattr(client,'tls_handlers',lambda:[])
+    class FakeOpener:
+        def open(self,req,**kw):
+            if isinstance(req,str):
+                result=io.BytesIO(b'{}')
+                result.status=200
+                return result
+            action=req.full_url.rsplit('/',1)[1]
+            if action=='bind':
+                assert json.loads(req.data)['code']=='fixture-code'
+                return io.BytesIO(b'{"token":"fixture-device","expires":4000000000}')
+            assert req.headers['Authorization']=='Bearer fixture-device'
+            if action=='claim':
+                return io.BytesIO(b'{"data":{"id":"1234","assignments":[]}}')
+            return io.BytesIO(b'{"data":true}')
+    monkeypatch.setattr(client.urllib.request,'build_opener',lambda *a:FakeOpener())
+    def command(*args):
+        monkeypatch.setattr(client.sys,'argv',['client.py',*args])
+        monkeypatch.setattr(client.sys,'stdin',io.StringIO('fixture-code\n'))
+        return client.main()
+    url='https://geo.example.org'
+    info=command('doctor','--url',url)
+    assert info['macos_binding_supported'] and info['service_accessible']
+    for _ in range(2):
+        assert command('bind','--url',url,'--code-stdin')['bound']
+        assert len(vault)==1
+        assert set(client.read(tmp_path/'config.json'))=={'url','expires','keychain_ref'}
+        assert command('projects')['data']
+    assert command('claim','--project','demo')['data']['id']=='1234'
+    assert command('start','--assignment','demo')['data']
+    body=valid_sample()
+    body['evidence'].pop('screenshots')
+    client.save(tmp_path/'sample.json',body)
+    assert command('submit','--file',str(tmp_path/'sample.json'))['data']
+    assert command('status')['pending_uploads']==0
+    assert command('release')['data']
+    assert command('revoke')['data']
+    assert not vault and not (tmp_path/'config.json').exists()
+
+
+def test_mac_keychain_failure_does_not_consume_invite(tmp_path,monkeypatch):
+    monkeypatch.setattr(client,'HOME',tmp_path)
+    monkeypatch.setattr(client.sys,'platform','darwin')
+    monkeypatch.setattr(client,'request',lambda *a,**kw:pytest.fail('should not exchange code'))
+    def locked(*args):raise OSError('locked')
+    monkeypatch.setattr(client,'keychain',locked)
+    with pytest.raises(OSError,match='locked'):
+        client.bind_device('https://geo.example.org','fixture-code')
+    assert not (tmp_path/'config.json').exists()
+
+
+def test_keychain_scope(tmp_path,monkeypatch):
+    monkeypatch.setattr(client,'HOME',tmp_path/'one')
+    ref='a'*32
+    key=client.mac_account('https://geo.example.org',ref)
+    assert key!=client.mac_account('https://other.example.org',ref)
+    monkeypatch.setattr(client,'HOME',tmp_path/'two')
+    assert key!=client.mac_account('https://geo.example.org',ref)

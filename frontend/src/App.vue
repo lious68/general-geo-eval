@@ -18,7 +18,6 @@
         </el-select>
       </div>
       <el-menu :default-active="currentRoute" router class="sidebar-menu">
-        <el-menu-item index="/crowd"><el-icon><Monitor /></el-icon><span>众包测评</span></el-menu-item>
         <el-menu-item index="/">
           <el-icon><Aim /></el-icon>
           <span>品牌管理</span>
@@ -109,13 +108,17 @@ const currentBrandId = ref('')
 watch(currentBrand, (b) => { currentBrandId.value = b?.id || '' })
 
 // 路由变化时同步 localStorage 中的角色信息（登录后跳转时触发）
-watch(currentRoute, () => {
+watch(currentRoute, (current, previous) => {
+  if (previous === "/login" && getToken()) refreshBrands()
   currentRole.value = getRole()
   currentUsername.value = getUsername()
 })
 
 async function onSwitchBrand(id) {
   await setCurrent(id)
+  if (currentBrand.value?.id === id && (route.name === 'TaskDetail' || ['collect','review'].includes(route.query.tab))) {
+    await router.replace('/tasks')
+  }
 }
 
 // 页面加载时自动检测是否有运行中的评测，恢复状态（需要登录态）
